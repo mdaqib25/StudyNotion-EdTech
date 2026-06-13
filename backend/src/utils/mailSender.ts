@@ -8,6 +8,9 @@ interface MailOptions {
 
 
 // reusable transporter (created once )
+console.log("MAIL_HOST:", process.env.MAIL_HOST);
+console.log("MAIL_PORT:", process.env.MAIL_PORT);
+console.log("MAIL_USER:", process.env.MAIL_USER);
 const transporter: Transporter = nodemailer.createTransport({
     host: process.env.MAIL_HOST,
     port: Number(process.env.MAIL_PORT) || 587,

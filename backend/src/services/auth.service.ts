@@ -1,9 +1,25 @@
-import OTP from "../models/OTP.js";
+import crypto from "crypto";
 import mailSender from "../utils/mailSender.js";
-import bcrypt from "bcryptjs"
+import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
-import User from "../models/User.js";
-import Profile from "../models/Profile.js";
+import {
+    clearResetPasswordToken,
+    createOtp,
+    createProfile,
+    createUser,
+    deleteOtpsByEmail,
+    findLatestOtp,
+    findProfileById,
+    findUserByEmail,
+    findUserById,
+    findUserByResetToken,
+    setResetPasswordToken,
+    updateUserPassword,
+} from "../repositories/auth.repository.js";
+import { toSafeUser } from "../types/user.types.js";
+
+const OTP_EXPIRY_MS = 5 * 60 * 1000;
+const RESET_TOKEN_EXPIRY_MS = 5 * 60 * 1000;
 
 interface SignUpPayload {
     firstName: string;
@@ -14,21 +30,20 @@ interface SignUpPayload {
     contactNumber?: string;
     otp: string;
 }
-// generate 6 digit otp
+
 const generateOTP = (): string => {
     return Math.floor(100000 + Math.random() * 900000).toString();
 };
 
-//Send OTP service
 export const sendOtpService = async (email: string): Promise<void> => {
-    // generate otp
+    const existingUser = await findUserByEmail(email);
+    if (existingUser) {
+        throw new Error("User already registered");
+    }
+
     const otp = generateOTP();
-    // save otp in DB (temporary)
-    await OTP.create({
-        email,
-        otp,
-    });
-    // send otp mail
+    await createOtp(email, otp);
+
     const mailSent = await mailSender({
         email,
         title: "Verification Email",
@@ -41,12 +56,12 @@ export const sendOtpService = async (email: string): Promise<void> => {
       </div>
     `,
     });
+
     if (!mailSent) {
         throw new Error("Failed to send OTP email");
     }
 };
 
-// Sign Up Service
 export const signUpService = async ({
     firstName,
     lastName,
@@ -56,91 +71,154 @@ export const signUpService = async ({
     contactNumber,
     otp,
 }: SignUpPayload) => {
-
-    // check user existing 
-    const existingUser = await User.findOne({ email });
+    const existingUser = await findUserByEmail(email);
     if (existingUser) {
-        throw new Error("user already registered")
+        throw new Error("user already registered");
     }
-    // get latest otp
-    const recentOtp = await OTP.findOne({ email }).sort({ createdAt: -1 });
+
+    const recentOtp = await findLatestOtp(email);
     if (!recentOtp) {
-        throw new Error("Invalid Otp")
+        throw new Error("Invalid Otp");
     }
-    // validate otp 
+
     if (recentOtp.otp !== otp) {
         throw new Error("Invalid OTP");
     }
-    // hash password 
+
+    const otpAge = Date.now() - new Date(recentOtp.created_at).getTime();
+    if (otpAge > OTP_EXPIRY_MS) {
+        throw new Error("OTP has expired");
+    }
+
     const hashedPassword = await bcrypt.hash(password, 10);
-    // create profile 
-    const profile = await Profile.create({
-        gender: null,
-        dateOfBirth: null,
-        about: null,
-        contactNumber: contactNumber || null,
-    })
-    // create user
-    const user = await User.create({
+    const profile = await createProfile(contactNumber || null);
+
+    const user = await createUser({
         firstName,
         lastName,
         email,
         password: hashedPassword,
         accountType,
-        additionalDetails: profile._id,
-        isVerified: true,
+        profileId: profile.id,
         image: `https://api.dicebear.com/5.x/initials/svg?seed=${firstName} ${lastName}`,
-    })
-    // cleanup otp
-    await OTP.deleteMany({ email });
-    // return user 
-    return user;
+    });
+
+    await deleteOtpsByEmail(email);
+
+    return toSafeUser(user, profile);
 };
 
-// Login Service 
 export const loginService = async (email: string, password: string) => {
-    // find user
-    const user = await User.findOne({ email })
-        .populate("additionalDetails")
-        .select("+password");
+    const user = await findUserByEmail(email, true);
 
     if (!user) {
-        throw Error("User not registered");
+        throw new Error("User not registered");
     }
-    // check email verification
-    if (!user.isVerified) {
+
+    if (!user.is_verified) {
         throw new Error("Email not verified");
     }
-    // compare password
+
     const isPasswordMatch = await bcrypt.compare(password, user.password);
     if (!isPasswordMatch) {
         throw new Error("Invalid Password");
     }
-    // generate JWT
+
+    const profile = user.profile_id
+        ? await findProfileById(user.profile_id)
+        : null;
+
     const token = jwt.sign(
         {
-            id: user._id,
+            id: String(user.id),
             email: user.email,
-            accountType: user.accountType,
+            accountType: user.account_type,
         },
         process.env.JWT_SECRET as string,
         {
             expiresIn: "2h",
         }
-    )
-    // remove sensitive fields return safe payLoad
-    const { password: _, ...safeUser } = user.toObject();
+    );
 
     return {
-        user: safeUser,
+        user: toSafeUser(user, profile),
         token,
     };
 };
 
+export const changePasswordService = async (
+    userId: string,
+    oldPassword: string,
+    newPassword: string
+) => {
+    const user = await findUserById(userId, true);
+    if (!user) {
+        throw new Error("User not found");
+    }
 
+    const isPasswordMatch = await bcrypt.compare(oldPassword, user.password);
+    if (!isPasswordMatch) {
+        throw new Error("Incorrect old password");
+    }
 
+    const hashedPassword = await bcrypt.hash(newPassword, 10);
+    await updateUserPassword(user.id, hashedPassword);
+};
 
+export const resetPasswordTokenService = async (email: string) => {
+    const user = await findUserByEmail(email);
+    if (!user) {
+        throw new Error("User not registered");
+    }
 
+    const resetToken = crypto.randomBytes(20).toString("hex");
+    const hashedToken = crypto
+        .createHash("sha256")
+        .update(resetToken)
+        .digest("hex");
 
+    await setResetPasswordToken(
+        user.id,
+        hashedToken,
+        new Date(Date.now() + RESET_TOKEN_EXPIRY_MS)
+    );
 
+    const resetUrl = `${process.env.FRONTEND_URL || "http://localhost:3000"}/update-password/${resetToken}`;
 
+    const mailSent = await mailSender({
+        email,
+        title: "Password Reset Request",
+        body: `
+      <div>
+        <h2>Reset Your Password</h2>
+        <p>Click the link below to reset your password. This link is valid for 5 minutes.</p>
+        <a href="${resetUrl}">Reset Password</a>
+        <p>If you did not request this, please ignore this email.</p>
+      </div>
+    `,
+    });
+
+    if (!mailSent) {
+        throw new Error("Failed to send reset password email");
+    }
+};
+
+export const resetPasswordService = async (
+    token: string,
+    password: string,
+    confirmPassword: string
+) => {
+    if (password !== confirmPassword) {
+        throw new Error("Password and confirm password do not match");
+    }
+
+    const hashedToken = crypto.createHash("sha256").update(token).digest("hex");
+    const user = await findUserByResetToken(hashedToken);
+
+    if (!user) {
+        throw new Error("Token is invalid or has expired");
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+    await clearResetPasswordToken(user.id, hashedPassword);
+};

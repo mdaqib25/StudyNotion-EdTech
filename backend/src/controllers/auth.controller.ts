@@ -1,5 +1,10 @@
 import type { Request, Response } from "express";
-import { sendOtpService, signUpService, loginService } from "../services/auth.service.js";
+import {
+    sendOtpService,
+    signUpService,
+    loginService,
+    changePasswordService,
+} from "../services/auth.service.js";
 
 // send OTP
 export const sendOTP = async (req: Request, res: Response) => {
@@ -19,12 +24,15 @@ export const sendOTP = async (req: Request, res: Response) => {
             success: true,
             message: "OTP sent successfully",
         });
-    } catch (error) {
-        console.error("Send OTP Error:", error);
+    } catch (error: unknown) {
+        const message =
+            error instanceof Error ? error.message : "Unable to send OTP";
+
+        console.error("Send OTP Error:", message);
 
         return res.status(500).json({
             success: false,
-            message: "Unable to send OTP",
+            message,
         });
     }
 };
@@ -79,10 +87,10 @@ export const login = async (req: Request, res: Response) => {
         const { email, password } = req.body;
         // validate data
         if (!email || !password) {
-            res.status(400).json({
+            return res.status(400).json({
                 success: false,
-                message: "All fields are required"
-            })
+                message: "All fields are required",
+            });
         }
         // call LoginService
         const { user, token } = await loginService(email, password)
@@ -111,5 +119,55 @@ export const login = async (req: Request, res: Response) => {
     }
 };
 
+// Change Password
+export const changePassword = async (req: Request, res: Response) => {
+    try {
+        const { oldPassword, newPassword, confirmPassword } = req.body;
 
-// changePassword
+        if (!oldPassword || !newPassword || !confirmPassword) {
+            return res.status(400).json({
+                success: false,
+                message: "All fields are required",
+            });
+        }
+
+        if (newPassword !== confirmPassword) {
+            return res.status(400).json({
+                success: false,
+                message: "New password and confirm password do not match",
+            });
+        }
+
+        await changePasswordService(req.user!.id, oldPassword, newPassword);
+
+        return res.status(200).json({
+            success: true,
+            message: "Password changed successfully",
+        });
+    } catch (error: unknown) {
+        const message =
+            error instanceof Error ? error.message : "Change password failed";
+
+        console.error("Change Password Error:", message);
+
+        return res.status(500).json({
+            success: false,
+            message,
+        });
+    }
+};
+
+// Logout
+export const logout = (_req: Request, res: Response) => {
+    res.clearCookie("token", {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "strict",
+    });
+
+    return res.status(200).json({
+        success: true,
+        message: "Logged out successfully",
+    });
+};
+
