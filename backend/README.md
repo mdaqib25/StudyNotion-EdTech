@@ -1,6 +1,6 @@
 # StudyNotion EdTech - Backend
 
-This is the backend for the StudyNotion EdTech platform. Built with Node.js, Express, TypeScript, and MongoDB.
+This is the backend for the StudyNotion EdTech platform. Built with Node.js, Express, TypeScript, and PostgreSQL.
 
 ## Features
 
